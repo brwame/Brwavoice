@@ -46,6 +46,7 @@ td.t{white-space:nowrap;color:var(--mut);direction:ltr}
   <input type="file" id="vid" accept="video/*">
   <label for="srt">فایلی SRT (تێکستی کوردی)</label>
   <input type="file" id="srt" accept=".srt,.txt">
+  <label style="display:flex;gap:8px;align-items:center;color:var(--tx)"><input type="checkbox" id="useVoice" checked style="width:auto"> ناسینەوەی ڕەگەز و تەمەن لە دەنگی ڤیدیۆکە (بەخۆڕایی، کلیل ناوێت)</label>
   <button id="btnAnalyze">شیکردنەوەی دێڕەکان</button>
   <div id="log1" class="mut"></div>
 </div>
@@ -122,14 +123,20 @@ $("#btnAnalyze").onclick = async () => {
     lines = parseSRT(await sf.text()); lines.forEach(readTag);
     if (!lines.length) throw new Error("SRT هیچ دێڕێکی تێدا نەدۆزرایەوە");
     speakers = {};
-    const todo = lines.filter(l => !l.speaker);
+    const useVoice = $("#useVoice").checked;
+    const todoAll = lines.filter(l => !l.speaker);
+    if (useVoice && todoAll.length) await voiceDetect(todoAll);
+    const todo = useVoice ? [] : todoAll;
     const known = {};
     lines.filter(l => l.speaker).forEach(l => { known[l.speaker] = {gender:l._g, age:l._a}; });
     for (let k = 0; k < todo.length; k += 15) {
       $("#log1").textContent = `شیکردنەوە ${Math.min(k+15, todo.length)} / ${todo.length}`;
       const chunk = todo.slice(k, k + 15);
       const r = await api("analyze", {method:"POST", body:JSON.stringify({lines:chunk.map(l => ({i:l.i, text:l.text})), known_speakers:known})});
-      if (!r.ok) throw new Error(await errText(r));
+      if (!r.ok) {
+        if (r.status === 500 || r.status === 404) { $("#log1").textContent = "شیکردنەوەی خۆکار نییە؛ دەنگەکان بە دەست ڕێک بخە"; break; }
+        throw new Error(await errText(r));
+      }
       for (const x of (await r.json()).lines || []) {
         const l = lines[x.i]; if (!l) continue;
         l.speaker = x.speaker || "Narrator"; l._g = GEN[x.gender] ? x.gender : "male";
@@ -146,6 +153,66 @@ $("#btnAnalyze").onclick = async () => {
     ["c2","c3","c4"].forEach(i => $("#"+i).classList.remove("hide"));
   } catch (e) { alert(e.message); } finally { b.disabled = false; }
 };
+
+
+/* ---------- Voice-based gender/age detection (free, in browser) ---------- */
+function lineF0(x, sr, t0, t1) {
+  const N = Math.round(sr * 0.06), a = Math.max(0, Math.floor(t0 * sr)), b = Math.floor(t1 * sr);
+  const minL = Math.floor(sr / 450), maxL = Math.floor(sr / 70), fr = [];
+  let mx = 0;
+  for (let s = a; s < b && s + N + maxL <= x.length; s += N) {
+    let e0 = 0; for (let i = 0; i < N; i++) e0 += x[s + i] * x[s + i];
+    const rms = Math.sqrt(e0 / N); mx = Math.max(mx, rms); fr.push([s, e0, rms]);
+  }
+  const f0s = [];
+  for (const [s, e0, rms] of fr) {
+    if (rms < 0.25 * mx || rms < 0.005) continue;
+    const rs = []; let best = 0;
+    for (let lag = minL; lag <= maxL; lag++) {
+      let c = 0, e1 = 0;
+      for (let i = 0; i < N; i++) { const y = x[s + i + lag]; c += x[s + i] * y; e1 += y * y; }
+      const r = c / Math.sqrt(e0 * e1 + 1e-12); rs.push(r); if (r > best) best = r;
+    }
+    if (best < 0.6) continue;
+    for (let k = 1; k < rs.length - 1; k++)
+      if (rs[k] >= 0.88 * best && rs[k] >= rs[k - 1] && rs[k] >= rs[k + 1]) { f0s.push(sr / (minL + k)); break; }
+  }
+  if (f0s.length < 3) return 0;
+  f0s.sort((p, q) => p - q); return f0s[f0s.length >> 1];
+}
+async function voiceDetect(todo) {
+  try {
+    $("#log1").textContent = "ئامادەکردنی ffmpeg و دەرهێنانی دەنگ… (کەمێک دەخایەنێت)";
+    const ff = await getFF(), {fetchFile} = FFmpegUtil, src = "src." + vext();
+    onProg = null;
+    await ff.writeFile(src, await fetchFile(videoFile));
+    await ff.exec(["-i", src, "-vn", "-ac", "1", "-ar", "8000", "-f", "wav", "orig.wav"]);
+    const raw = await ff.readFile("orig.wav");
+    await ff.deleteFile(src); await ff.deleteFile("orig.wav");
+    const ab = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
+    const x = ab.getChannelData(0), sr = ab.sampleRate, cl = [];
+    let prev = null;
+    for (let k = 0; k < todo.length; k++) {
+      if (k % 10 === 0) { $("#log1").textContent = `شیکردنەوەی دەنگ ${k} / ${todo.length}`; await sleep(0); }
+      const l = todo[k], f = lineF0(x, sr, l.start, l.end);
+      let c = null;
+      if (f) {
+        c = cl.find(q => f / q.m > 0.88 && f / q.m < 1.14);
+        if (!c && cl.length < 8) { c = {m: f, n: 0}; cl.push(c); }
+        if (!c) c = cl.reduce((p, q) => Math.abs(Math.log(f / p.m)) < Math.abs(Math.log(f / q.m)) ? p : q);
+        c.m = (c.m * c.n + f) / (c.n + 1); c.n++;
+      } else c = prev;
+      l._c = c; if (c) prev = c;
+    }
+    const cnt = {male: 0, female: 0};
+    for (const c of cl) { c.a = c.m > 260 ? "child" : "middle"; c.g = c.m < 165 ? "male" : "female"; c.name = GEN[c.g] + " " + (++cnt[c.g]); }
+    for (const l of todo) {
+      const c = l._c || cl[0];
+      if (c) { l.speaker = c.name; l._g = c.g; l._a = c.a; }
+      l.emotion = "neutral"; delete l._c;
+    }
+  } catch (e) { $("#log1").textContent = "ناسینەوە لە دەنگ سەرکەوتوو نەبوو: " + e.message; }
+}
 
 /* ---------- Voices ---------- */
 async function loadVoices() {
@@ -242,15 +309,23 @@ function videoDuration(f) {
   return new Promise((res, rej) => { const v = document.createElement("video"); v.preload = "metadata";
     v.onloadedmetadata = () => res(v.duration); v.onerror = () => rej(new Error("ناتوانرێت ڤیدیۆ بخوێنرێتەوە")); v.src = URL.createObjectURL(f); });
 }
-async function mux(audio) {
-  const {FFmpeg} = FFmpegWASM, {fetchFile, toBlobURL} = FFmpegUtil;
-  const ff = new FFmpeg(); ff.on("progress", ({progress}) => prog(Math.min(progress, 1), 1, "تێکەڵکردنی دەنگ و ڤیدیۆ…"));
+let _ff = null, onProg = null;
+const vext = () => (videoFile.name.split(".").pop() || "mp4").toLowerCase();
+async function getFF() {
+  if (_ff) return _ff;
+  const {FFmpeg} = FFmpegWASM, {toBlobURL} = FFmpegUtil;
+  const ff = new FFmpeg(); ff.on("progress", ({progress}) => onProg && onProg(Math.min(Math.max(progress, 0), 1)));
   const base = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
   await ff.load({
     coreURL: await toBlobURL(base + "/ffmpeg-core.js", "text/javascript"),
     wasmURL: await toBlobURL(base + "/ffmpeg-core.wasm", "application/wasm"),
     classWorkerURL: await toBlobURL("https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/814.ffmpeg.js", "text/javascript"),
   });
+  return (_ff = ff);
+}
+async function mux(audio) {
+  const {fetchFile} = FFmpegUtil, ff = await getFF();
+  onProg = p => prog(p, 1, "تێکەڵکردنی دەنگ و ڤیدیۆ…");
   const ext = (videoFile.name.split(".").pop() || "mp4").toLowerCase();
   const inn = "in." + ext, out = ext === "webm" ? "out.webm" : ext === "mkv" ? "out.mkv" : "out.mp4";
   await ff.writeFile(inn, await fetchFile(videoFile)); await ff.writeFile("dub.wav", await fetchFile(audio));
