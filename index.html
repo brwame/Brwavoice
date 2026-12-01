@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="ckb" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>دۆبلاژی کوردی</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mut:#6b7380;--bd:#dfe3e8;--ac:#2a6df4;--ok:#1a9d57}
+@media(prefers-color-scheme:dark){:root{--bg:#13161a;--card:#1c2026;--tx:#e8ebef;--mut:#98a1ad;--bd:#2d333b;--ac:#5b8cff;--ok:#3ccf84}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.6 "Noto Sans Arabic",Tahoma,system-ui,sans-serif}
+main{max-width:900px;margin:0 auto;padding:16px}
+h1{font-size:1.4rem;margin:8px 0 16px}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:14px}
+.card h2{font-size:1.05rem;margin:0 0 10px}
+label{display:block;margin:8px 0 4px;color:var(--mut);font-size:.9rem}
+input,select,textarea,button{font:inherit;color:inherit}
+input[type=file],input[type=password],select,textarea{width:100%;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg)}
+textarea{resize:vertical;min-height:44px}
+button{background:var(--ac);color:#fff;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;margin-top:10px}
+button.sec{background:transparent;color:var(--ac);border:1px solid var(--ac)}
+button:disabled{opacity:.5;cursor:wait}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;align-items:end}
+.tw{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.92rem}
+td,th{padding:6px;border-bottom:1px solid var(--bd);vertical-align:top;text-align:start}
+td.t{white-space:nowrap;color:var(--mut);direction:ltr}
+.bar{height:8px;background:var(--bd);border-radius:6px;overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .2s}
+#log{color:var(--mut);font-size:.9rem;margin-top:6px;min-height:1.4em}
+.hide{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>🎙️ دۆبلاژی ڤیدیۆ بۆ کوردی سۆرانی</h1>
+
+<div class="card" id="pwCard">
+  <label for="pw">وشەی نهێنی (ئەگەر دانرابێت)</label>
+  <input type="password" id="pw" autocomplete="current-password">
+</div>
+
+<div class="card">
+  <h2>١. فایلەکان</h2>
+  <label for="vid">ڤیدیۆ</label>
+  <input type="file" id="vid" accept="video/*">
+  <label for="srt">فایلی SRT (تێکستی کوردی)</label>
+  <input type="file" id="srt" accept=".srt,.txt">
+  <button id="btnAnalyze">شیکردنەوەی دێڕەکان</button>
+  <div id="log1" class="mut"></div>
+</div>
+
+<div class="card hide" id="c2">
+  <h2>٢. قسەکەران و دەنگەکان</h2>
+  <div class="tw"><table id="spk"></table></div>
+  <button class="sec" id="btnAuto">هەڵبژاردنی خۆکاری دەنگ</button>
+</div>
+
+<div class="card hide" id="c3">
+  <h2>٣. دێڕەکان (دەتوانیت چاکیان بکەیتەوە)</h2>
+  <div class="tw"><table id="lns"></table></div>
+</div>
+
+<div class="card hide" id="c4">
+  <h2>٤. دروستکردن</h2>
+  <button id="btnGen">دروستکردنی ڤیدیۆی دۆبلاژکراو</button>
+  <div class="bar"><i id="pb"></i></div>
+  <div id="log"></div>
+  <div id="out"></div>
+</div>
+</main>
+
+<script src="https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/ffmpeg.js"></script>
+<script src="https://unpkg.com/@ffmpeg/util@0.12.1/dist/umd/index.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const GEN = {male:"پیاو", female:"ژن"};
+const AGE = {child:"منداڵ", young:"گەنج", middle:"ناوەند", old:"پیر"};
+const EMO = {neutral:"ئاسایی", excited:"خۆشحاڵ/پڕجۆش", sad:"خەمگین", whisper:"چپە", laughing:"پێکەنین", scared:"ترسان", surprised:"سەرسام"};
+EMO.angry = "توڕە";
+const TAG = {excited:"[excited]", sad:"[sad]", angry:"[angry]", whisper:"[whispers]", laughing:"[laughs]", scared:"[fearful]", surprised:"[surprised]"};
+const G = {"پیاو":"male","کوڕ":"male","male":"male","m":"male","ژن":"female","کچ":"female","female":"female","f":"female"};
+const A = {"منداڵ":"child","child":"child","گەنج":"young","young":"young","ناوەند":"middle","middle":"middle","پیر":"old","old":"old"};
+const AGE_LABEL = {child:"young", young:"young", middle:"middle_aged", old:"old"};
+
+let lines = [], speakers = {}, voices = [], videoFile = null, dubWav = null;
+$("#pw").value = sessionStorage.getItem("pw") || "";
+
+async function api(name, opts = {}) {
+  const pw = $("#pw").value; sessionStorage.setItem("pw", pw);
+  return fetch("/.netlify/functions/" + name, {...opts, headers: {"content-type":"application/json", "x-app-password": pw}});
+}
+async function errText(r) { try { return (await r.json()).error; } catch { return r.status + ""; } }
+
+/* ---------- SRT ---------- */
+function tc(s) { const m = s.match(/(\d+):(\d+):(\d+)[,.](\d+)/); return m ? +m[1]*3600 + +m[2]*60 + +m[3] + +m[4].padEnd(3,"0").slice(0,3)/1000 : 0; }
+function parseSRT(t) {
+  t = t.replace(/^\uFEFF/, "").replace(/\r/g, "").trim();
+  return t.split(/\n\s*\n/).map(b => {
+    const l = b.split("\n"), k = l.findIndex(x => x.includes("-->")); if (k < 0) return null;
+    const [a, c] = l[k].split("-->").map(s => tc(s.trim()));
+    return {start:a, end:c, text:l.slice(k+1).join(" ").replace(/<[^>]+>/g, "").trim()};
+  }).filter(x => x && x.text).map((x, i) => ({i, ...x}));
+}
+function readTag(l) {
+  const m = l.text.match(/^\[([^\]]+)\]\s*/); if (!m) return;
+  const name = [];
+  for (const p of m[1].split(/[-|،,]/).map(s => s.trim().toLowerCase())) {
+    if (G[p]) l._g = G[p]; else if (A[p]) l._a = A[p]; else if (p) name.push(p);
+  }
+  if (name.length) l.speaker = name.join(" ");
+  l.text = l.text.slice(m[0].length);
+}
+
+/* ---------- Step 1: analyze ---------- */
+$("#btnAnalyze").onclick = async () => {
+  videoFile = $("#vid").files[0]; const sf = $("#srt").files[0];
+  if (!videoFile || !sf) return alert("ڤیدیۆ و SRT هەڵبژێرە");
+  const b = $("#btnAnalyze"); b.disabled = true;
+  try {
+    lines = parseSRT(await sf.text()); lines.forEach(readTag);
+    if (!lines.length) throw new Error("SRT هیچ دێڕێکی تێدا نەدۆزرایەوە");
+    speakers = {};
+    const todo = lines.filter(l => !l.speaker);
+    const known = {};
+    lines.filter(l => l.speaker).forEach(l => { known[l.speaker] = {gender:l._g, age:l._a}; });
+    for (let k = 0; k < todo.length; k += 15) {
+      $("#log1").textContent = `شیکردنەوە ${Math.min(k+15, todo.length)} / ${todo.length}`;
+      const chunk = todo.slice(k, k + 15);
+      const r = await api("analyze", {method:"POST", body:JSON.stringify({lines:chunk.map(l => ({i:l.i, text:l.text})), known_speakers:known})});
+      if (!r.ok) throw new Error(await errText(r));
+      for (const x of (await r.json()).lines || []) {
+        const l = lines[x.i]; if (!l) continue;
+        l.speaker = x.speaker || "Narrator"; l._g = GEN[x.gender] ? x.gender : "male";
+        l._a = AGE[x.age] ? x.age : "middle"; l.emotion = EMO[x.emotion] ? x.emotion : "neutral";
+        known[l.speaker] = {gender:l._g, age:l._a};
+      }
+    }
+    for (const l of lines) {
+      l.speaker = l.speaker || "Narrator"; l.emotion = l.emotion || "neutral";
+      speakers[l.speaker] ||= {gender:l._g || "male", age:l._a || "middle", voice:""};
+    }
+    $("#log1").textContent = `✓ ${lines.length} دێڕ، ${Object.keys(speakers).length} قسەکەر`;
+    await loadVoices(); autoVoices(); renderSpk(); renderLines();
+    ["c2","c3","c4"].forEach(i => $("#"+i).classList.remove("hide"));
+  } catch (e) { alert(e.message); } finally { b.disabled = false; }
+};
+
+/* ---------- Voices ---------- */
+async function loadVoices() {
+  const r = await api("voices"); if (!r.ok) throw new Error(await errText(r));
+  voices = (await r.json()).voices;
+  if (!voices.length) throw new Error("هیچ دەنگێک لە ئەکاونتی ElevenLabs نییە");
+}
+function autoVoices() {
+  const used = new Set();
+  for (const s of Object.values(speakers)) {
+    const pool = (f) => voices.filter(f);
+    const want = AGE_LABEL[s.age];
+    const c = [pool(v => v.gender === s.gender && v.age === want), pool(v => v.gender === s.gender), voices];
+    const list = c.find(x => x.length);
+    s.voice = (list.find(v => !used.has(v.id)) || list[0]).id; used.add(s.voice);
+  }
+}
+const opt = (o, sel) => Object.entries(o).map(([k, v]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${v}</option>`).join("");
+function renderSpk() {
+  $("#spk").innerHTML = "<tr><th>قسەکەر</th><th>ڕەگەز</th><th>تەمەن</th><th>دەنگ</th><th></th></tr>" +
+    Object.entries(speakers).map(([n, s]) => `<tr>
+      <td>${esc(n)}</td>
+      <td><select data-n="${esc(n)}" data-f="gender">${opt(GEN, s.gender)}</select></td>
+      <td><select data-n="${esc(n)}" data-f="age">${opt(AGE, s.age)}</select></td>
+      <td><select data-n="${esc(n)}" data-f="voice">${voices.map(v => `<option value="${v.id}" ${v.id === s.voice ? "selected" : ""}>${esc(v.name)} ${v.gender ? "· " + v.gender : ""} ${v.age ? "· " + v.age : ""}</option>`).join("")}</select></td>
+      <td><button class="sec" data-p="${esc(n)}">▶</button></td></tr>`).join("");
+}
+$("#spk").onchange = e => {
+  const t = e.target, s = speakers[t.dataset.n]; if (!s) return;
+  s[t.dataset.f] = t.value;
+  if (t.dataset.f !== "voice") { autoOne(t.dataset.n); renderSpk(); }
+};
+function autoOne(n) {
+  const s = speakers[n], want = AGE_LABEL[s.age];
+  const list = [voices.filter(v => v.gender === s.gender && v.age === want), voices.filter(v => v.gender === s.gender), voices].find(x => x.length);
+  s.voice = list[0].id;
+}
+$("#spk").onclick = async e => {
+  const n = e.target.dataset.p; if (!n) return;
+  const l = lines.find(x => x.speaker === n); e.target.disabled = true;
+  try { const ab = await ttsLine({...l}); new Audio(URL.createObjectURL(new Blob([ab], {type:"audio/mpeg"}))).play(); }
+  catch (er) { alert(er.message); } finally { e.target.disabled = false; }
+};
+$("#btnAuto").onclick = () => { autoVoices(); renderSpk(); };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+/* ---------- Lines table ---------- */
+function renderLines() {
+  $("#lns").innerHTML = "<tr><th>#</th><th>کات</th><th>قسەکەر</th><th>هەست</th><th>تێکست</th></tr>" +
+    lines.map(l => `<tr><td>${l.i+1}</td><td class="t">${l.start.toFixed(1)}s</td>
+    <td><select data-i="${l.i}" data-f="speaker">${Object.keys(speakers).map(n => `<option ${n === l.speaker ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></td>
+    <td><select data-i="${l.i}" data-f="emotion">${opt(EMO, l.emotion)}</select></td>
+    <td><textarea data-i="${l.i}" data-f="text" rows="2">${esc(l.text)}</textarea></td></tr>`).join("");
+}
+$("#lns").onchange = $("#lns").oninput = e => { const t = e.target; if (t.dataset.i) lines[t.dataset.i][t.dataset.f] = t.value; };
+
+/* ---------- TTS ---------- */
+async function ttsLine(l) {
+  const sp = speakers[l.speaker], tag = TAG[l.emotion];
+  const text = (tag ? tag + " " : "") + l.text;
+  for (let t = 0; t < 4; t++) {
+    const r = await api("tts", {method:"POST", body:JSON.stringify({text, voice_id:sp.voice})});
+    if (r.ok) return r.arrayBuffer();
+    if (r.status === 429 || r.status >= 500) { await sleep(1500 * (t + 1)); continue; }
+    throw new Error(await errText(r));
+  }
+  throw new Error("دێڕی " + (l.i + 1) + " سەرکەوتوو نەبوو");
+}
+const prog = (a, b, msg) => { $("#pb").style.width = (a / b * 100) + "%"; if (msg) $("#log").textContent = msg; };
+
+/* ---------- Build track ---------- */
+function wav(f, sr) {
+  const n = f.length, b = new ArrayBuffer(44 + n*2), v = new DataView(b);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0,"RIFF"); v.setUint32(4, 36+n*2, true); w(8,"WAVEfmt "); v.setUint32(16,16,true); v.setUint16(20,1,true);
+  v.setUint16(22,1,true); v.setUint32(24,sr,true); v.setUint32(28,sr*2,true); v.setUint16(32,2,true); v.setUint16(34,16,true);
+  w(36,"data"); v.setUint32(40, n*2, true);
+  for (let i = 0; i < n; i++) { const x = Math.max(-1, Math.min(1, f[i])); v.setInt16(44 + i*2, x < 0 ? x*32768 : x*32767, true); }
+  return new Blob([b], {type:"audio/wav"});
+}
+async function buildWav(bufs, dur) {
+  const SR = 32000, ctx = new OfflineAudioContext(1, Math.ceil(dur * SR), SR);
+  for (let k = 0; k < lines.length; k++) {
+    const ab = await ctx.decodeAudioData(bufs[k].slice(0)), l = lines[k];
+    const next = lines[k+1] ? lines[k+1].start : dur;
+    const room = Math.max(0.3, Math.min(next, l.end + 0.6) - l.start);
+    const s = ctx.createBufferSource(); s.buffer = ab;
+    s.playbackRate.value = Math.min(1.25, Math.max(1, ab.duration / room));
+    s.connect(ctx.destination); s.start(l.start);
+  }
+  return wav((await ctx.startRendering()).getChannelData(0), SR);
+}
+function videoDuration(f) {
+  return new Promise((res, rej) => { const v = document.createElement("video"); v.preload = "metadata";
+    v.onloadedmetadata = () => res(v.duration); v.onerror = () => rej(new Error("ناتوانرێت ڤیدیۆ بخوێنرێتەوە")); v.src = URL.createObjectURL(f); });
+}
+async function mux(audio) {
+  const {FFmpeg} = FFmpegWASM, {fetchFile, toBlobURL} = FFmpegUtil;
+  const ff = new FFmpeg(); ff.on("progress", ({progress}) => prog(Math.min(progress, 1), 1, "تێکەڵکردنی دەنگ و ڤیدیۆ…"));
+  const base = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd";
+  await ff.load({
+    coreURL: await toBlobURL(base + "/ffmpeg-core.js", "text/javascript"),
+    wasmURL: await toBlobURL(base + "/ffmpeg-core.wasm", "application/wasm"),
+    classWorkerURL: await toBlobURL("https://unpkg.com/@ffmpeg/ffmpeg@0.12.10/dist/umd/814.ffmpeg.js", "text/javascript"),
+  });
+  const ext = (videoFile.name.split(".").pop() || "mp4").toLowerCase();
+  const inn = "in." + ext, out = ext === "webm" ? "out.webm" : ext === "mkv" ? "out.mkv" : "out.mp4";
+  await ff.writeFile(inn, await fetchFile(videoFile)); await ff.writeFile("dub.wav", await fetchFile(audio));
+  await ff.exec(["-i", inn, "-i", "dub.wav", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+    "-c:a", ext === "webm" ? "libopus" : "aac", "-b:a", "192k", "-shortest", out]);
+  const d = await ff.readFile(out);
+  return {blob:new Blob([d.buffer], {type:out.endsWith("webm") ? "video/webm" : "video/mp4"}), name:"dubbed." + out.split(".")[1]};
+}
+function link(blob, name, label) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.textContent = label;
+  a.style.cssText = "display:inline-block;margin:10px 0 0 10px;padding:10px 16px;background:var(--ok);color:#fff;border-radius:8px;text-decoration:none";
+  $("#out").appendChild(a);
+}
+
+/* ---------- Step 4 ---------- */
+$("#btnGen").onclick = async () => {
+  const b = $("#btnGen"); b.disabled = true; $("#out").innerHTML = "";
+  try {
+    const dur = await videoDuration(videoFile), total = lines.length, bufs = new Array(total), q = [...lines.keys()];
+    let done = 0;
+    await Promise.all([0, 1, 2].map(async () => {
+      while (q.length) { const k = q.shift(); bufs[k] = await ttsLine(lines[k]); prog(++done, total, `دروستکردنی دەنگ ${done} / ${total}`); }
+    }));
+    $("#log").textContent = "ڕێکخستنی کاتی دەنگەکان…";
+    const w = await buildWav(bufs, dur);
+    link(w, "dub-audio.wav", "⬇ دابەزاندنی دەنگ (WAV)");
+    try {
+      const r = await mux(w); prog(1, 1, "✓ تەواو بوو");
+      link(r.blob, r.name, "⬇ دابەزاندنی ڤیدیۆی دۆبلاژکراو");
+    } catch (e) {
+      $("#log").textContent = "تێکەڵکردنی ڤیدیۆ لە براوزەر سەرکەوتوو نەبوو (" + e.message + "). فایلی دەنگ دابەزێنە و لە CapCut/ffmpeg بیخە سەر ڤیدیۆ.";
+    }
+  } catch (e) { alert(e.message); } finally { b.disabled = false; }
+};
+</script>
+</body>
+</html>
