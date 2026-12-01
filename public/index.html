@@ -55,6 +55,7 @@ td.t{white-space:nowrap;color:var(--mut);direction:ltr}
   <h2>٢. قسەکەران و دەنگەکان</h2>
   <div class="tw"><table id="spk"></table></div>
   <button class="sec" id="btnAuto">هەڵبژاردنی خۆکاری دەنگ</button>
+  <button class="sec" id="btnAdd">+ قسەکەری نوێ</button>
 </div>
 
 <div class="card hide" id="c3">
@@ -148,7 +149,7 @@ $("#btnAnalyze").onclick = async () => {
       l.speaker = l.speaker || "Narrator"; l.emotion = l.emotion || "neutral";
       speakers[l.speaker] ||= {gender:l._g || "male", age:l._a || "middle", voice:""};
     }
-    $("#log1").textContent = `✓ ${lines.length} دێڕ، ${Object.keys(speakers).length} قسەکەر`;
+    $("#log1").textContent = `✓ ${lines.length} دێڕ، ${Object.keys(speakers).length} قسەکەر` + voiceMsg;
     await loadVoices(); autoVoices(); renderSpk(); renderLines();
     ["c2","c3","c4"].forEach(i => $("#"+i).classList.remove("hide"));
   } catch (e) { alert(e.message); } finally { b.disabled = false; }
@@ -180,7 +181,23 @@ function lineF0(x, sr, t0, t1) {
   if (f0s.length < 3) return 0;
   f0s.sort((p, q) => p - q); return f0s[f0s.length >> 1];
 }
+function parseWav(u) {
+  const dv = new DataView(u.buffer, u.byteOffset, u.byteLength); let p = 12, sr = 8000;
+  while (p + 8 <= u.length) {
+    const id = String.fromCharCode(u[p], u[p+1], u[p+2], u[p+3]), sz = dv.getUint32(p + 4, true);
+    if (id === "fmt ") sr = dv.getUint32(p + 12, true);
+    if (id === "data") {
+      const n = Math.min(sz, u.length - p - 8) >> 1, x = new Float32Array(n);
+      for (let i = 0; i < n; i++) x[i] = dv.getInt16(p + 8 + i * 2, true) / 32768;
+      return {x, sr};
+    }
+    p += 8 + sz + (sz & 1);
+  }
+  throw new Error("فایلی دەنگ هەڵەیە");
+}
+let voiceMsg = "";
 async function voiceDetect(todo) {
+  voiceMsg = "";
   try {
     $("#log1").textContent = "ئامادەکردنی ffmpeg و دەرهێنانی دەنگ… (کەمێک دەخایەنێت)";
     const ff = await getFF(), {fetchFile} = FFmpegUtil, src = "src." + vext();
@@ -189,8 +206,7 @@ async function voiceDetect(todo) {
     await ff.exec(["-i", src, "-vn", "-ac", "1", "-ar", "8000", "-f", "wav", "orig.wav"]);
     const raw = await ff.readFile("orig.wav");
     await ff.deleteFile(src); await ff.deleteFile("orig.wav");
-    const ab = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength));
-    const x = ab.getChannelData(0), sr = ab.sampleRate, cl = [];
+    const {x, sr} = parseWav(raw), cl = [];
     let prev = null;
     for (let k = 0; k < todo.length; k++) {
       if (k % 10 === 0) { $("#log1").textContent = `شیکردنەوەی دەنگ ${k} / ${todo.length}`; await sleep(0); }
@@ -204,6 +220,7 @@ async function voiceDetect(todo) {
       } else c = prev;
       l._c = c; if (c) prev = c;
     }
+    if (!cl.length) voiceMsg = " · هیچ دەنگێک نەدۆزرایەوە (دەنگی ڤیدیۆکە زۆر کەمە یان مۆسیقایە)";
     const cnt = {male: 0, female: 0};
     for (const c of cl) { c.a = c.m > 260 ? "child" : "middle"; c.g = c.m < 165 ? "male" : "female"; c.name = GEN[c.g] + " " + (++cnt[c.g]); }
     for (const l of todo) {
@@ -211,7 +228,7 @@ async function voiceDetect(todo) {
       if (c) { l.speaker = c.name; l._g = c.g; l._a = c.a; }
       l.emotion = "neutral"; delete l._c;
     }
-  } catch (e) { $("#log1").textContent = "ناسینەوە لە دەنگ سەرکەوتوو نەبوو: " + e.message; }
+  } catch (e) { voiceMsg = " · ناسینەوە لە دەنگ سەرکەوتوو نەبوو: " + e.message; }
 }
 
 /* ---------- Voices ---------- */
@@ -247,8 +264,9 @@ $("#spk").onchange = e => {
 };
 function autoOne(n) {
   const s = speakers[n], want = AGE_LABEL[s.age];
+  const used = new Set(Object.entries(speakers).filter(([k]) => k !== n).map(([, v]) => v.voice));
   const list = [voices.filter(v => v.gender === s.gender && v.age === want), voices.filter(v => v.gender === s.gender), voices].find(x => x.length);
-  s.voice = list[0].id;
+  s.voice = (list.find(v => !used.has(v.id)) || list[0]).id;
 }
 $("#spk").onclick = async e => {
   const n = e.target.dataset.p; if (!n) return;
@@ -257,6 +275,11 @@ $("#spk").onclick = async e => {
   catch (er) { alert(er.message); } finally { e.target.disabled = false; }
 };
 $("#btnAuto").onclick = () => { autoVoices(); renderSpk(); };
+$("#btnAdd").onclick = () => {
+  const n = (prompt("ناوی قسەکەری نوێ:") || "").trim(); if (!n || speakers[n]) return;
+  const g = confirm("ئەم قسەکەرە ژنە؟ (OK = ژن، Cancel = پیاو)") ? "female" : "male";
+  speakers[n] = {gender:g, age:"middle", voice:""}; autoOne(n); renderSpk(); renderLines();
+};
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 /* ---------- Lines table ---------- */
