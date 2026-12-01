@@ -11,8 +11,8 @@ exports.handler = async (event) => {
     model_id: process.env.ELEVENLABS_MODEL || "eleven_v3",
     voice_settings: { stability: 0.5 },
   };
-  const lang = process.env.ELEVENLABS_LANG || "ckb";
-  if (lang !== "none") body.language_code = lang;
+  const lang = process.env.ELEVENLABS_LANG;
+  if (lang && lang !== "none") body.language_code = lang;
   const r = await fetch(
     `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice_id)}?output_format=mp3_44100_96`,
     { method: "POST", headers: { "xi-api-key": key, "content-type": "application/json" }, body: JSON.stringify(body) }
